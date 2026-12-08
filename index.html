@@ -1,0 +1,206 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crypto Paper Trading Bot</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101827;color:#f1f5f9;font-family:Arial,sans-serif;padding:18px}
+h1{font-size:23px}
+.card{background:#1d293b;border:1px solid #344258;border-radius:14px;padding:16px;margin:13px 0}
+.muted{color:#9caec3;font-size:13px}
+.big{font-size:27px;font-weight:bold;margin:8px 0}
+button{border:0;border-radius:9px;padding:13px 17px;font-weight:bold;margin:5px 3px}
+.start{background:#16a34a;color:white}
+.stop{background:#dc2626;color:white}
+.secondary{background:#344258;color:white}
+select{background:#344258;color:white;padding:10px;border:0;border-radius:8px}
+table{width:100%;font-size:12px;text-align:left;border-collapse:collapse}
+td,th{padding:9px 4px;border-bottom:1px solid #344258}
+.green{color:#4ade80}.red{color:#fb7185}
+</style>
+</head>
+<body>
+<h1>🤖 Crypto Paper Trading Bot</h1>
+<p class="muted">Binance public market data · Simulated trades only</p>
+
+<div class="card">
+ <div class="muted">Virtual balance</div>
+ <div class="big" id="cash">₹10,000.00</div>
+ <div class="muted">Starting capital: ₹10,000 · No real funds</div>
+</div>
+
+<div class="card">
+ <div class="muted">Total equity</div>
+ <div class="big" id="equity">₹10,000.00</div>
+ <span class="muted">Profit / loss: </span><b id="pnl">₹0.00</b>
+</div>
+
+<div class="card">
+ <b>Bot controls</b><br><br>
+ <button class="start" onclick="startBot()">▶ START</button>
+ <button class="stop" onclick="stopBot()">■ STOP</button>
+ <p id="status" class="muted">Stopped · Paper mode</p>
+ <label class="muted">INR per USDT (assumption): </label>
+ <input id="fx" type="number" value="90" min="1" style="width:75px;padding:7px">
+</div>
+
+<div class="card">
+ <b>Market prices</b>
+ <p id="market" class="muted">Waiting for market data...</p>
+ <p class="muted">Signals use 15-minute candles, EMA 9/21 and RSI 14.</p>
+</div>
+
+<div class="card">
+ <b>Open position</b>
+ <div id="position" class="muted">No open position</div>
+</div>
+
+<div class="card">
+ <b>Trade history</b>
+ <table>
+ <thead><tr><th>Pair</th><th>Action</th><th>Price</th><th>P/L</th></tr></thead>
+ <tbody id="history"><tr><td colspan="4">No trades yet</td></tr></tbody>
+ </table>
+</div>
+
+<div class="card">
+ <b>Bot activity</b>
+ <div id="log" class="muted">Ready. Press START to begin.</div>
+</div>
+
+<script>
+const pairs=["BTCUSDT","ETHUSDT"];
+const initial=10000;
+let cash=initial, position=null, running=false, timer=null;
+let prices={}, busy=false, history=[];
+
+const money=n=>"₹"+Number(n).toLocaleString("en-IN",{maximumFractionDigits:2});
+const log=s=>{
+ document.getElementById("log").textContent=
+ new Date().toLocaleTimeString()+" — "+s;
+};
+
+function update(){
+ let value=position?position.qty*prices[position.pair]*Number(document.getElementById("fx").value):0;
+ let equity=cash+value;
+ document.getElementById("cash").textContent=money(cash);
+ document.getElementById("equity").textContent=money(equity);
+ let pnl=equity-initial;
+ let el=document.getElementById("pnl");
+ el.textContent=money(pnl);
+ el.className=pnl>=0?"green":"red";
+ if(position){
+  document.getElementById("position").textContent=
+   position.pair+" · Entry "+position.entry.toFixed(2)+
+   " USDT · Quantity "+position.qty.toFixed(7)+
+   " · Stop "+position.stop.toFixed(2)+
+   " · Target "+position.target.toFixed(2);
+ }else{
+  document.getElementById("position").textContent="No open position";
+ }
+}
+
+function ema(data,period){
+ let k=2/(period+1),v=data[0];
+ for(let i=1;i<data.length;i++)v=data[i]*k+v*(1-k);
+ return v;
+}
+function rsi(data){
+ let gains=0,losses=0;
+ for(let i=data.length-14;i<data.length;i++){
+  let d=data[i]-data[i-1];
+  if(d>0)gains+=d;else losses-=d;
+ }
+ if(losses===0)return 100;
+ return 100-100/(1+(gains/14)/(losses/14));
+}
+async function getData(pair){
+ const url="https://api.binance.com/api/v3/klines?symbol="+pair+"&interval=15m&limit=100";
+ const response=await fetch(url);
+ if(!response.ok)throw Error("Market data unavailable");
+ const rows=await response.json();
+ return rows.slice(0,-1).map(x=>Number(x[4]));
+}
+function record(pair,action,price,profit){
+ history.unshift({pair,action,price,profit});
+ document.getElementById("history").innerHTML=history.slice(0,12).map(t=>
+ `<tr><td>${t.pair}</td><td>${t.action}</td><td>${t.price.toFixed(2)}</td><td class="${t.profit>=0?'green':'red'}">${money(t.profit)}</td></tr>`
+ ).join("");
+}
+function buy(pair,price){
+ const fx=Number(document.getElementById("fx").value);
+ const spend=cash*0.25;
+ if(spend<100)return;
+ const qty=spend/(price*fx);
+ cash-=spend;
+ position={pair,entry:price,qty,stop:price*0.98,target:price*1.03,spent:spend};
+ record(pair,"BUY",price,0);
+ log("Simulated BUY "+pair);
+}
+function sell(price,reason){
+ const fx=Number(document.getElementById("fx").value);
+ const received=position.qty*price*fx;
+ const profit=received-position.spent;
+ cash+=received;
+ record(position.pair,"SELL",price,profit);
+ log("Simulated SELL: "+reason+" · P/L "+money(profit));
+ position=null;
+}
+async function scan(){
+ if(busy||!running)return;
+ busy=true;
+ try{
+  let display=[];
+  let signals=[];
+  for(const pair of pairs){
+   const closes=await getData(pair);
+   const price=closes[closes.length-1];
+   prices[pair]=price;
+   const fast=ema(closes.slice(-30),9);
+   const slow=ema(closes.slice(-50),21);
+   const oldFast=ema(closes.slice(-31,-1),9);
+   const oldSlow=ema(closes.slice(-51,-1),21);
+   const strength=rsi(closes);
+   let signal="HOLD";
+   if(oldFast<=oldSlow&&fast>slow&&strength>=50&&strength<70)signal="BUY";
+   if(oldFast>=oldSlow&&fast<slow)signal="SELL";
+   display.push(pair+": $"+price.toLocaleString()+" · RSI "+strength.toFixed(1)+" · "+signal);
+   signals.push({pair,price,signal});
+  }
+  document.getElementById("market").textContent=display.join("\n");
+  document.getElementById("market").style.whiteSpace="pre-line";
+  if(position){
+   const p=prices[position.pair];
+   if(p<=position.stop)sell(p,"Stop loss");
+   else if(p>=position.target)sell(p,"Take profit");
+   else if(signals.find(s=>s.pair===position.pair)?.signal==="SELL")sell(p,"EMA sell signal");
+  }else{
+   const candidate=signals.find(s=>s.signal==="BUY");
+   if(candidate)buy(candidate.pair,candidate.price);
+  }
+  update();
+ }catch(e){log("Error: "+e.message);}
+ finally{busy=false;}
+}
+function startBot(){
+ if(running)return;
+ running=true;
+ document.getElementById("status").textContent="Running · PAPER TRADING ONLY";
+ log("Bot started");
+ scan();
+ timer=setInterval(scan,60000);
+}
+function stopBot(){
+ running=false;
+ clearInterval(timer);
+ timer=null;
+ document.getElementById("status").textContent="Stopped · Paper mode";
+ log("Bot stopped. Open positions remain simulated.");
+}
+update();
+</script>
+</body>
+</html>
